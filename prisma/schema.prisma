@@ -1,0 +1,321 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum OrganizationPlanTier {
+  starter
+  growth
+  pro
+}
+
+enum MembershipRole {
+  organization_owner
+  property_manager
+  accountant
+  maintenance_coordinator
+  tenant
+  vendor
+}
+
+enum MembershipStatus {
+  invited
+  active
+  suspended
+  removed
+}
+
+enum UnitStatus {
+  available
+  occupied
+  maintenance
+  offline
+}
+
+enum LeaseStatus {
+  draft
+  active
+  terminated
+  expired
+}
+
+enum InvoiceStatus {
+  draft
+  issued
+  paid
+  partial
+  overdue
+  void
+}
+
+enum TicketPriority {
+  low
+  medium
+  high
+  emergency
+}
+
+enum TicketStatus {
+  open
+  triaged
+  assigned
+  in_progress
+  blocked
+  resolved
+  closed
+}
+
+model User {
+  id                  String                   @id @db.Uuid
+  email               String                   @unique
+  firstName           String?
+  lastName            String?
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+  memberships         OrganizationMembership[]
+  ownedOrganizations  Organization[]           @relation("OrganizationOwner")
+  createdProperties   Property[]               @relation("PropertyCreatedBy")
+  createdTickets      MaintenanceTicket[]      @relation("TicketCreatedBy")
+  auditEntries        AuditLog[]               @relation("AuditActor")
+}
+
+model Organization {
+  id            String                   @id @default(uuid()) @db.Uuid
+  name          String
+  slug          String                   @unique
+  planTier      OrganizationPlanTier     @default(starter)
+  ownerUserId   String                   @db.Uuid
+  ownerUser     User                     @relation("OrganizationOwner", fields: [ownerUserId], references: [id])
+  memberships   OrganizationMembership[]
+  properties    Property[]
+  units         Unit[]
+  tenants       TenantProfile[]
+  vendors       Vendor[]
+  leases        Lease[]
+  invoices      Invoice[]
+  payments      Payment[]
+  tickets       MaintenanceTicket[]
+  documents     Document[]
+  auditLogs     AuditLog[]
+  createdAt     DateTime                 @default(now())
+  updatedAt     DateTime                 @updatedAt
+}
+
+model OrganizationMembership {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @db.Uuid
+  userId         String            @db.Uuid
+  role           MembershipRole
+  status         MembershipStatus  @default(active)
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId, status])
+}
+
+model Property {
+  id               String         @id @default(uuid()) @db.Uuid
+  organizationId   String         @db.Uuid
+  name             String
+  addressLine1     String
+  addressLine2     String?
+  city             String
+  stateRegion      String
+  postalCode       String
+  countryCode      String         @db.Char(2)
+  totalUnits       Int            @default(1)
+  createdByUserId  String?        @db.Uuid
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  organization     Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy        User?          @relation("PropertyCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  units            Unit[]
+
+  @@index([organizationId, city, stateRegion])
+}
+
+model Unit {
+  id               String      @id @default(uuid()) @db.Uuid
+  organizationId   String      @db.Uuid
+  propertyId       String      @db.Uuid
+  unitNumber       String
+  bedrooms         Int?
+  bathrooms        Decimal?    @db.Decimal(4, 2)
+  squareFeet       Int?
+  status           UnitStatus  @default(available)
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  property         Property     @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  leases           Lease[]
+  tickets          MaintenanceTicket[]
+
+  @@unique([propertyId, unitNumber])
+  @@index([organizationId, status])
+}
+
+model TenantProfile {
+  id               String      @id @default(uuid()) @db.Uuid
+  organizationId   String      @db.Uuid
+  firstName        String
+  lastName         String
+  email            String
+  phone            String?
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  leases           Lease[]
+  tickets          MaintenanceTicket[]
+
+  @@index([organizationId, email])
+}
+
+model Lease {
+  id               String      @id @default(uuid()) @db.Uuid
+  organizationId   String      @db.Uuid
+  unitId           String      @db.Uuid
+  tenantId         String      @db.Uuid
+  status           LeaseStatus @default(draft)
+  startDate        DateTime
+  endDate          DateTime
+  rentAmount       Decimal     @db.Decimal(12, 2)
+  dueDayOfMonth    Int
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  unit             Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  tenant           TenantProfile @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  invoices         Invoice[]
+
+  @@index([organizationId, status])
+}
+
+model Invoice {
+  id               String       @id @default(uuid()) @db.Uuid
+  organizationId   String       @db.Uuid
+  leaseId          String       @db.Uuid
+  status           InvoiceStatus @default(draft)
+  periodStart      DateTime
+  periodEnd        DateTime
+  dueDate          DateTime
+  totalAmount      Decimal      @db.Decimal(12, 2)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  lease            Lease        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  lineItems        InvoiceLineItem[]
+  payments         Payment[]
+
+  @@index([organizationId, status, dueDate])
+}
+
+model InvoiceLineItem {
+  id               String      @id @default(uuid()) @db.Uuid
+  invoiceId        String      @db.Uuid
+  description      String
+  amount           Decimal     @db.Decimal(12, 2)
+  createdAt        DateTime    @default(now())
+
+  invoice          Invoice     @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+}
+
+model Payment {
+  id                    String      @id @default(uuid()) @db.Uuid
+  organizationId        String      @db.Uuid
+  invoiceId             String      @db.Uuid
+  stripePaymentIntentId String?     @unique
+  amount                Decimal     @db.Decimal(12, 2)
+  paidAt                DateTime?
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  organization          Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invoice               Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, createdAt])
+}
+
+model Vendor {
+  id               String      @id @default(uuid()) @db.Uuid
+  organizationId   String      @db.Uuid
+  name             String
+  email            String?
+  phone            String?
+  specialty        String?
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  tickets          MaintenanceTicket[]
+
+  @@index([organizationId, name])
+}
+
+model MaintenanceTicket {
+  id               String       @id @default(uuid()) @db.Uuid
+  organizationId   String       @db.Uuid
+  unitId           String       @db.Uuid
+  tenantId         String?      @db.Uuid
+  assignedVendorId String?      @db.Uuid
+  title            String
+  description      String
+  priority         TicketPriority @default(medium)
+  status           TicketStatus @default(open)
+  createdByUserId  String?      @db.Uuid
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  unit             Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  tenant           TenantProfile? @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  assignedVendor   Vendor?      @relation(fields: [assignedVendorId], references: [id], onDelete: SetNull)
+  createdBy        User?        @relation("TicketCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, status, priority])
+}
+
+model Document {
+  id               String      @id @default(uuid()) @db.Uuid
+  organizationId   String      @db.Uuid
+  name             String
+  storagePath      String
+  mimeType         String
+  byteSize         Int
+  createdAt        DateTime    @default(now())
+
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+}
+
+model AuditLog {
+  id               String      @id @default(uuid()) @db.Uuid
+  organizationId   String      @db.Uuid
+  actorUserId      String?     @db.Uuid
+  action           String
+  entityType       String
+  entityId         String
+  metadataJson     Json?
+  createdAt        DateTime    @default(now())
+
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actor            User?        @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+}
