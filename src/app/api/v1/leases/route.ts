@@ -17,6 +17,33 @@ const createLeaseSchema = z.object({
   status: z.enum(["draft", "active"]).default("active"),
 });
 
+function calculateInitialInvoiceDates(startDate: Date, endDate: Date, dueDayOfMonth: number) {
+  const periodStart = new Date(startDate);
+  periodStart.setHours(0, 0, 0, 0);
+
+  const periodEnd = new Date(startDate);
+  periodEnd.setMonth(periodEnd.getMonth() + 1);
+  periodEnd.setDate(periodEnd.getDate() - 1);
+  periodEnd.setHours(0, 0, 0, 0);
+
+  if (periodEnd > endDate) {
+    periodEnd.setTime(endDate.getTime());
+    periodEnd.setHours(0, 0, 0, 0);
+  }
+
+  const dueDate = new Date(periodStart.getFullYear(), periodStart.getMonth(), dueDayOfMonth);
+  dueDate.setHours(0, 0, 0, 0);
+  if (dueDate < periodStart) {
+    dueDate.setMonth(dueDate.getMonth() + 1);
+  }
+  if (dueDate > endDate) {
+    dueDate.setTime(endDate.getTime());
+    dueDate.setHours(0, 0, 0, 0);
+  }
+
+  return { periodStart, periodEnd, dueDate };
+}
+
 export async function GET(request: NextRequest) {
   const auth = await requireUserId();
   if (!auth.userId) {
@@ -134,7 +161,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unit is already occupied" }, { status: 409 });
   }
 
-  const lease = await db.$transaction(async (tx) => {
+  const { lease, invoice } = await db.$transaction(async (tx) => {
     const created = await tx.lease.create({
       data: {
         organizationId: parsed.data.organizationId,
@@ -156,6 +183,47 @@ export async function POST(request: NextRequest) {
         createdAt: true,
       },
     });
+
+    let createdInvoice: {
+      id: string;
+      status: string;
+      totalAmount: unknown;
+      dueDate: Date;
+    } | null = null;
+
+    if (parsed.data.status === "active") {
+      const { periodStart, periodEnd, dueDate } = calculateInitialInvoiceDates(
+        startDate,
+        endDate,
+        parsed.data.dueDayOfMonth
+      );
+
+      const invoiceRecord = await tx.invoice.create({
+        data: {
+          organizationId: parsed.data.organizationId,
+          leaseId: created.id,
+          status: "issued",
+          periodStart,
+          periodEnd,
+          dueDate,
+          totalAmount: parsed.data.rentAmount,
+          lineItems: {
+            create: {
+              description: `Rent ${periodStart.toISOString().slice(0, 10)} to ${periodEnd.toISOString().slice(0, 10)}`,
+              amount: parsed.data.rentAmount,
+            },
+          },
+        },
+        select: {
+          id: true,
+          status: true,
+          totalAmount: true,
+          dueDate: true,
+        },
+      });
+
+      createdInvoice = invoiceRecord;
+    }
 
     if (parsed.data.status === "active" && unit.status !== "occupied") {
       await tx.unit.update({
@@ -179,8 +247,24 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    return created;
+    if (createdInvoice) {
+      await tx.auditLog.create({
+        data: {
+          organizationId: parsed.data.organizationId,
+          actorUserId: auth.userId,
+          action: "invoice.created",
+          entityType: "invoice",
+          entityId: createdInvoice.id,
+          metadataJson: {
+            source: "api.v1.leases.create",
+            leaseId: created.id,
+          },
+        },
+      });
+    }
+
+    return { lease: created, invoice: createdInvoice };
   });
 
-  return NextResponse.json({ lease }, { status: 201 });
+  return NextResponse.json({ lease, invoice }, { status: 201 });
 }

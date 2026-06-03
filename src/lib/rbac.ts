@@ -23,6 +23,8 @@ const rolePermissions: Record<MembershipRole, string[]> = {
     "invoice.write",
     "ticket.read",
     "ticket.write",
+    "vendor.read",
+    "vendor.write",
     "report.read",
   ],
   [ROLES.property_manager]: [
@@ -36,6 +38,8 @@ const rolePermissions: Record<MembershipRole, string[]> = {
     "invoice.read",
     "ticket.read",
     "ticket.write",
+    "vendor.read",
+    "vendor.write",
     "report.read",
   ],
   [ROLES.accountant]: [
